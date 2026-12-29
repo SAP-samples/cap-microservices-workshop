@@ -1,6 +1,6 @@
 {
     "id": "cds-dk",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "name": "cds-dk",
     "description": "Install @sap/cds-dk (via npm)",
 
@@ -9,15 +9,14 @@
         "version": {
             "type": "string",
             "proposals": [
-                "^10",
-                "^9"
+                "10.2.2"
             ],
-            "default": "^10",
-            "description": "Select the @sap/cds-dk version"
+            "default": "10.2.2",
+            "description": "Select the exact pinned @sap/cds-dk version"
         }
     },
 
     "dependsOn": {
-        "ghcr.io/devcontainers/features/node:1": { }
+        "ghcr.io/devcontainers/features/node@sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6": { }
     }
 }

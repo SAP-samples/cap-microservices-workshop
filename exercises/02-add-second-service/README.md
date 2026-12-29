@@ -29,18 +29,20 @@ This installs dependencies for the new application and also ensures that the fol
 👉 Add a data model `feedback/db/schema.cds`
 
 ```cds
-using { cuid, User } from '@sap/cds/common';
+using { cuid, managed, User } from '@sap/cds/common';
 namespace solution.feedback;
 
 
-entity Feedback : cuid {
-    subject : String;
-    user : User;
+entity Feedback : cuid, managed {
+    subject        : String(36) @mandatory;
+    user           : User;
     responsiveness : Integer;
-    quality : Integer;
-    helpfulness : Integer;
-    comment : String(200);
+    quality        : Integer;
+    helpfulness    : Integer;
+    comment        : String(200);
 }
+
+annotate Feedback with @assert.unique.userSubject: [ user, subject ];
 
 annotate Feedback with {
     responsiveness @assert.range: [0, 5] @title : '{i18n>Responsiveness}';
@@ -49,16 +51,31 @@ annotate Feedback with {
 };
 
 annotate Feedback with {
-    user @cds.on.insert : $user;
+    // @readonly prevents clients from spoofing ownership via OData CREATE or PATCH
+    user @readonly @cds.on.insert : $user;
+};
+
+// Mark personal data for CAP audit logging and GDPR data privacy compliance
+annotate Feedback with @PersonalData : {
+    DataSubjectRole : 'FeedbackAuthor',
+    EntitySemantics : 'Other'
+} {
+    user    @PersonalData.FieldSemantics : 'DataSubjectID' @PersonalData.IsPotentiallyPersonal;
+    comment @PersonalData.IsPotentiallyPersonal;
 };
 ```
+
+> **Security & privacy highlights in `schema.cds`:**
+> - **`@readonly` on `user`:** `@cds.on.insert : $user` alone only populates `user` on `INSERT`, leaving it mutable on `PATCH`/`UPDATE` (cross-user attribution spoofing). Adding `@readonly` makes `user` server-derived and immutable to OData clients (similar to `managed`'s write-protected `createdBy`).
+> - **`@assert.unique.userSubject: [ user, subject ]`:** Enforces at most one feedback record per user per incident, preventing duplicate submissions and rating manipulation.
+> - **`managed` and `@PersonalData`:** Adds `createdAt`/`modifiedAt` timestamps for retention enforcement and marks `user` and `comment` as personal data so `@cap-js/audit-logging` (configured in Exercise 04) automatically records personal data mutations.
 
 👉 Add incidents as dependency
 ```sh
 npm add --workspace feedback @capire/incidents
 ```
 
-If you check `feedback/package.json`, you see that incidents was added as a dependency:
+If you check `feedback/package.json`, you see that incidents was added as a pinned dependency matching the workspace version:
 ```json
   "dependencies": {
     "@capire/incidents": "^1.0.0",
@@ -66,16 +83,8 @@ If you check `feedback/package.json`, you see that incidents was added as a depe
   }
 ```
 
-👉 Change the dependency version to a wildcard
-```diff
-  "dependencies": {
--   "@capire/incidents": "^1.0.0",
-+   "@capire/incidents": "*",
-    ...
-  }
-```
-
-This is necessary for the `--ws-pack` of `cds build` which we will see later.
+> **Security note — Keep the version pinned (do not use `"*"`):**
+> Leave `"@capire/incidents"` pinned to `"^1.0.0"` (matching `incidents/package.json`) rather than replacing it with a wildcard `"*"`. Wildcard dependencies risk npm registry substitution / dependency confusion attacks if resolved outside the workspace. With CAP 10, `cds build --ws-pack` automatically detects and packages workspace dependencies declared in the root `workspaces` configuration while preserving pinned versions and `package-lock.json` integrity.
 
 👉 Add a feedback service and connect it to incidents in `feedback/srv/feedback-service.cds`
 
@@ -92,7 +101,7 @@ extend incidents.Incidents with {
     myFeedback : Association to feedback.Feedback on myFeedback.incident = $self and myFeedback.user = $user;
 }
 
-@requires: 'authenticated-user'
+@requires: ['feedback', 'processor', 'admin']
 service FeedbackService {
     @(restrict: [
         {grant: ['CREATE']},
@@ -107,14 +116,115 @@ service FeedbackService {
         myFeedback as feedback,
         (myFeedback.quality + myFeedback.helpfulness + myFeedback.responsiveness) / 3 as rating : Integer,
     };
+
+    // GDPR Art. 15 — Right of Access: retrieve all personal feedback data stored for the calling user
+    function exportMyData() returns array of Feedback;
+
+    // GDPR Art. 17 — Right to Erasure: permanently delete all feedback data stored for the calling user
+    action eraseMyData() returns Integer;
+
+    // Retention policy enforcement: purge feedback records older than the configured retention period (default 365 days)
+    @(requires: 'admin')
+    action purgeExpiredFeedback(olderThanDays : Integer) returns Integer;
 }
 ```
 
+👉 Add input validation, uniqueness, rate-limiting/quota, and GDPR data-subject handlers in `feedback/srv/feedback-service.js`
+
+```js
+const cds = require('@sap/cds');
+
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_CREATES_PER_WINDOW = 20;
+const MAX_FEEDBACK_PER_USER = 500;
+const DEFAULT_RETENTION_DAYS = 365;
+
+class FeedbackService extends cds.ApplicationService {
+  init() {
+    const { Feedback, Incidents } = this.entities;
+    const createTimestampsByUser = new Map();
+
+    // Enforce input validation, per-user rate limit/quota, and one-feedback-per-incident uniqueness
+    this.before('CREATE', Feedback, async (req) => {
+      const userId = req.user.id;
+      const now = Date.now();
+
+      // Sliding-window rate limit per user (for multi-instance production deployments,
+      // also enforce rate limits at SAP BTP API Management or your reverse proxy)
+      const recent = (createTimestampsByUser.get(userId) || []).filter(
+        (ts) => now - ts < RATE_LIMIT_WINDOW_MS
+      );
+      if (recent.length >= MAX_CREATES_PER_WINDOW) {
+        return req.reject(429, 'Too many feedback submissions. Please try again later.');
+      }
+
+      const subject = typeof req.data.subject === 'string' ? req.data.subject.trim() : '';
+      if (!subject || subject.length > 36) {
+        return req.reject(400, 'A valid incident ID is required in "subject".');
+      }
+      req.data.subject = subject;
+
+      // Verify the referenced incident exists
+      const incident = await SELECT.one.from(Incidents).columns('ID').where({ ID: subject });
+      if (!incident) {
+        return req.reject(404, 'Referenced incident does not exist.');
+      }
+
+      // Enforce one feedback record per user per incident (prevents rating manipulation)
+      const existing = await SELECT.one.from(Feedback).columns('ID').where({
+        user: userId,
+        subject
+      });
+      if (existing) {
+        return req.reject(409, 'Feedback already exists for this incident. Update your existing feedback instead.');
+      }
+
+      // Enforce per-user storage quota
+      const countRow = await SELECT.one.from(Feedback).columns('count(*) as total').where({ user: userId });
+      if ((countRow?.total ?? 0) >= MAX_FEEDBACK_PER_USER) {
+        return req.reject(429, 'Feedback quota reached for this user.');
+      }
+
+      recent.push(now);
+      createTimestampsByUser.set(userId, recent);
+    });
+
+    // GDPR Art. 15 — Right of Access: return all personal feedback records for the authenticated user
+    this.on('exportMyData', async (req) => {
+      return SELECT.from(Feedback).where({ user: req.user.id });
+    });
+
+    // GDPR Art. 17 — Right to Erasure: delete all personal feedback records for the authenticated user
+    this.on('eraseMyData', async (req) => {
+      return DELETE.from(Feedback).where({ user: req.user.id });
+    });
+
+    // Data retention policy: delete records older than the configured retention period
+    this.on('purgeExpiredFeedback', async (req) => {
+      const days = Number.isInteger(req.data.olderThanDays) && req.data.olderThanDays > 0
+        ? req.data.olderThanDays
+        : DEFAULT_RETENTION_DAYS;
+      const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+      return DELETE.from(Feedback).where({ createdAt: { '<': cutoff } });
+    });
+
+    return super.init();
+  }
+}
+
+module.exports = { FeedbackService };
+```
+
+> **Production note on GDPR & Rate Limiting:**
+> In productive SAP BTP deployments, integrate the data-subject access and erasure endpoints with [SAP Personal Data Manager](https://discovery-center.cloud.sap/serviceCatalog/personal-data-manager) and [SAP Data Retention Manager](https://discovery-center.cloud.sap/serviceCatalog/data-retention-manager), and complement application-level quotas with edge rate limiting (e.g., SAP Integration Suite API Management) across horizontally scaled instances.
 
 Our users likely don't want to call the service api directly, but use a nice web application. For a first prototype we use a simple index.html containing our full SAP UI5 app. We vibe code a little to get a working version, but this still needs to be overhauled by our UI team.
 
 
 👉 Add a `feedback/app/give-feedback/index.html`
+
+> **Security note — UI5 bootstrap integrity:**
+> The script tag below pins OpenUI5 to an exact release (`1.154.1`) with a Subresource Integrity (`integrity`) hash and `crossorigin="anonymous"` so the browser rejects a tampered bootstrap script. Because UI5 also dynamically loads additional library modules at runtime, productive applications should bundle and serve UI5 resources from a trusted origin (using [UI5 Tooling](https://sap.github.io/ui5-tooling/) / HTML5 Application Repository / Managed App Router) rather than loading from an external CDN.
 
 <details>
 
@@ -131,8 +241,14 @@ Our users likely don't want to call the service api directly, but use a nice web
 <head>
     <meta charset="UTF-8" />
     <title>Feedback App</title>
-    <script id="sap-ui-bootstrap" src="https://sdk.openui5.org/resources/sap-ui-core.js" data-sap-ui-theme="sap_horizon"
-        data-sap-ui-libs="sap.m" data-sap-ui-async="true" data-sap-ui-compatVersion="edge"></script>
+    <script id="sap-ui-bootstrap"
+        src="https://sdk.openui5.org/1.154.1/resources/sap-ui-core.js"
+        integrity="sha384-35eGuZpv/1qSk0OI49LsVecHgvll0seP98uSty1GBYWGZA5V+nBDrOfL1O/h/YOg"
+        crossorigin="anonymous"
+        data-sap-ui-theme="sap_horizon"
+        data-sap-ui-libs="sap.m"
+        data-sap-ui-async="true"
+        data-sap-ui-compatVersion="edge"></script>
 
     <script>
         // Create reusable rating input bound to a field in Feedback entity

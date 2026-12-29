@@ -19,8 +19,11 @@ This repository serves as the combining root of your solution. We are going to w
 ```
 .DS_Store
 node_modules
-package-lock.json
+default-env.json
+.env
 ```
+
+> **Security note:** Keep `package-lock.json` **committed** to version control (do not add it to `.gitignore`) so `npm ci` installs deterministic, integrity-verified dependency versions in CI/CD and production builds. Always ignore `default-env.json` and `.env` so local XSUAA/BTP service binding credentials are never committed to Git.
 
 
 

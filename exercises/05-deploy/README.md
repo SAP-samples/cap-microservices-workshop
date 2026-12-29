@@ -113,13 +113,28 @@ Process finished.
 This uploads the `mta.tar` to Cloud Foundry, where the [multiapps controller](https://github.com/cloudfoundry/multiapps-controller) takes over and creates the service instances and applications based on what we defined in the `mta.yaml`.
 
 
+👉 Authorize container-to-container networking from the Application Router (`solution`) to the internal backend microservices
+
+Because `incidents-srv` and `feedback-srv` use Cloud Foundry internal routes (`*.apps.internal`) rather than public internet routes, add explicit container-to-container network policies so only the `solution` approuter can reach them on port `8080`:
+
+```sh
+cf add-network-policy solution incidents-srv --protocol tcp --port 8080
+cf add-network-policy solution feedback-srv --protocol tcp --port 8080
+```
+
+> **Why internal routes matter:** Assigning public internet routes (`cfapps.*.hana.ondemand.com`) to backend microservices lets callers bypass the Application Router's perimeter controls (CSRF protection, session management, logout, and HTTP security headers). Keeping backend services on `apps.internal` ensures all external traffic flows strictly through the `solution` approuter while still enforcing XSUAA JWT authentication on each backend service.
+
+👉 Assign role collections to your user in the SAP BTP Cockpit
+
+Open your subaccount in the SAP BTP Cockpit, go to **Security → Users**, select your user, and assign the `processor (solution <org>-<space>)` and `feedback_user (solution <org>-<space>)` (or `admin (solution <org>-<space>)`) role collections created from `xs-security.json` in Exercise 04.
+
 👉 Check the mta deployment
 ```sh
 cf mta solution
 ```
 
 
-We see both our incidents and our feedback app as microservices.
+We see both our incidents and our feedback app as microservices — notice that **only** the `solution` approuter has a public internet route while `incidents-srv` and `feedback-srv` are reachable exclusively via internal `apps.internal` routes:
 
 ```
 Showing health and status for multi-target app solution in org capworkshop04d54673f74b766d0c331 / space jv as j.vogt@sap.com...
@@ -130,14 +145,15 @@ Namespace:
 Apps:
 name                   requested state   instances   memory   disk     urls
 solution-db-deployer   STOPPED           0/1         0        0
-incidents-srv          STARTED           1/1         72.3M    209.8M   capworkshop04d54673f74b766d0c331-jv-incidents-srv.cfapps.eu10.hana.ondemand.com
+incidents-srv          STARTED           1/1         72.3M    209.8M   capworkshop04d54673f74b766d0c331-jv-incidents-srv.apps.internal
 solution               STARTED           1/1         63.6M    231.3M   capworkshop04d54673f74b766d0c331-jv-solution.cfapps.eu10.hana.ondemand.com
-feedback-srv           STARTED           1/1         71.7M    211.4M   capworkshop04d54673f74b766d0c331-jv-feedback-srv.cfapps.eu10.hana.ondemand.com
+feedback-srv           STARTED           1/1         71.7M    211.4M   capworkshop04d54673f74b766d0c331-jv-feedback-srv.apps.internal
 
 Services:
-name            service   plan          bound apps                                          last operation
-solution-db     hana      hdi-shared    solution-db-deployer, incidents-srv, feedback-srv   create succeeded
-solution-auth   xsuaa     application   solution, incidents-srv, feedback-srv               create succeeded
+name                 service    plan          bound apps                                          last operation
+solution-db          hana       hdi-shared    solution-db-deployer, incidents-srv, feedback-srv   create succeeded
+solution-auth        xsuaa      application   solution, incidents-srv, feedback-srv               create succeeded
+solution-audit-log   auditlog   standard      incidents-srv, feedback-srv                         create succeeded
 ```
 
 Alternatively, you can also see the apps or services using `cf services` and `cf apps`.

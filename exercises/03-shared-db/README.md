@@ -79,23 +79,56 @@ COLUMN TABLE sap_capire_incidents_Incidents (
 ----- solution.feedback.Feedback.hdbtable -----
 COLUMN TABLE solution_feedback_Feedback (
   ID NVARCHAR(36) NOT NULL,
-  subject NVARCHAR(5000),
+  createdAt TIMESTAMP,
+  createdBy NVARCHAR(255),
+  modifiedAt TIMESTAMP,
+  modifiedBy NVARCHAR(255),
+  subject NVARCHAR(36) NOT NULL,
   "USER" NVARCHAR(255),
   responsiveness INTEGER,
   quality INTEGER,
   helpfulness INTEGER,
   comment NVARCHAR(200),
-  PRIMARY KEY(ID)
+  PRIMARY KEY(ID),
+  CONSTRAINT solution_feedback_Feedback_userSubject UNIQUE ("USER", subject)
 )
 ...
 ```
 
+## Security trade-offs & database isolation
 
+Sharing a single SAP HANA HDI container across multiple microservices simplifies workshop setup and enables cross-module SQL joins, but it carries an important **data-isolation security trade-off**:
 
+- Every microservice bound to the same HDI container receives the container's runtime technical user (`#OO` / `RT`), which has **full SQL-level read and write privileges on all tables in the schema** — including tables owned by other microservices (for example, `feedback-srv` can query or modify `sap_capire_incidents_Customers` including personal/credit-card fields, bypassing CAP's `@requires` and `@restrict` checks if `feedback-srv` is ever compromised).
+- Schema changes deployed by one team can inadvertently break another microservice.
+
+### Production hardening patterns
+
+For production deployments where microservices have distinct trust boundaries or handle sensitive/personal data, apply least-privilege database isolation:
+
+1. **Dedicated HDI containers per microservice (recommended):** Give `incidents-srv` and `feedback-srv` separate `hdi-shared` service instances so each service can only access its own tables. Expose read-only cross-service data either over authenticated service APIs (OData/REST or asynchronous events) or via an explicit **cross-container read-only `.hdbrole` + `.hdbgrants` + `.hdbsynonym`** that exposes only the minimum required columns (for example, `ID` and `title` of `Incidents`, never `Customers`):
+
+   ```json
+   {
+     "role": {
+       "name": "incidents_readonly_for_feedback#",
+       "object_privileges": [
+         {
+           "name": "SAP_CAPIRE_INCIDENTS_INCIDENTS",
+           "type": "TABLE",
+           "privileges_with_grant_option": ["SELECT"]
+         }
+       ]
+     }
+   }
+   ```
+
+2. **Restricted runtime roles when a shared HDI container is required:** If a shared container is unavoidable, bind each microservice with a dedicated least-privilege `.hdbrole` (rather than the default container-wide runtime role) restricting `feedback-srv` to `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `SOLUTION_FEEDBACK_FEEDBACK` and read-only `SELECT` on a restricted projection view of `Incidents`.
 
 ## Further reading
 
 - [Using a shared database](https://cap.cloud.sap/docs/guides/deployment/microservices#using-a-shared-database)
+- [SAP HANA HDI Cross-Container Access & Least-Privilege Roles](https://help.sap.com/docs/hana-cloud-database/sap-hana-cloud-sap-hana-database-developer-guide-for-cloud-foundry-multitarget-applications-sap-business-app-studio/enable-access-to-objects-in-another-hdi-container)
 
 ---
 
