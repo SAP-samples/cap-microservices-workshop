@@ -24,6 +24,9 @@ This option is very much similar to the previous, in that it provides a VS Code 
 - Once the dev space is started, enter it, use the "Clone from Git" option to clone this repo, and choose to open it when prompted:
   ![cloning this repo from git](assets/bas-clone-from-git.png)
 
+> **Security note — Least-privilege XSUAA roles & `xs-security.json`:**
+> Never leave `scopes` or `role-templates` empty in your application's `xs-security.json`, otherwise any authenticated user in the BTP subaccount could access unprotected endpoints such as incident processing. When you configure deployment in [Exercise 04](../04-deployment-configuration/#configure-xsuaa-scopes-and-role-templates), you will define explicit scopes (`$XSAPPNAME.admin`, `$XSAPPNAME.processor`, `$XSAPPNAME.feedback`), role-templates (`admin`, `processor`, `feedback_user`), and role-collections so only users assigned the appropriate role collection in your BTP subaccount can administer customers, process incidents, or submit feedback.
+
 #### Clone the repository
 
 👉 Once the Dev Space is started and you're in it, use the "Clone from Git" option in the "Get Started" screen that appears, to clone this repository. In the subsequent prompt enter https://github.com/sap-samples/cap-microservices-workshop as the URL.

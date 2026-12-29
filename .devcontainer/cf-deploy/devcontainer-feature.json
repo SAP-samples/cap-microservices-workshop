@@ -1,10 +1,10 @@
 {
     "id": "cf-deploy",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "name": "cf-deploy",
-    "description": "Install tooling for deploying to Cloud Foundry",
+    "description": "Install pinned and checksum-verified tooling for deploying to Cloud Foundry",
 
     "dependsOn": {
-        "ghcr.io/devcontainers/features/node:1": { }
+        "ghcr.io/devcontainers/features/node@sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6": { }
     }
 }

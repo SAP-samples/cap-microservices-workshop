@@ -1,24 +1,28 @@
 {
 	"name": "CAP Development Container",
-	"image": "mcr.microsoft.com/devcontainers/base:debian",
+	"image": "mcr.microsoft.com/devcontainers/base:1-bookworm@sha256:ce2e9e611939e611b737362c045bb6d3449bb3efb84898525d724aace1737b90",
 
 	"features": {
-		"ghcr.io/devcontainers/features/node:1": {},
+		"ghcr.io/devcontainers/features/node@sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6": {
+			"version": "24.24.0"
+		},
 
-		"./cds-dk": {},
+		"./cds-dk": {
+			"version": "10.2.2"
+		},
 		"./cf-deploy": {}
 	},
 
 	"customizations": {
 		"vscode": {
 			"extensions": [
-                "mechatroner.rainbow-csv",
-                "dbaeumer.vscode-eslint",
-				"SAPSE.vscode-cds",
-                "sapse.vsc-extension-odata-csdl-modeler",
-                "sapse.vscode-wing-cds-editor-vsc",
-                "saposs.xml-toolkit",
-				"humao.rest-client"
+				"mechatroner.rainbow-csv@3.24.2",
+				"dbaeumer.vscode-eslint@3.0.34",
+				"SAPSE.vscode-cds@10.2.0",
+				"SAPSE.vsc-extension-odata-csdl-modeler@1.1.8",
+				"SAPSE.vscode-wing-cds-editor-vsc@26.11.5",
+				"SAPOSS.xml-toolkit@1.2.1",
+				"humao.rest-client@0.25.1"
 			]
 		}
 	}
